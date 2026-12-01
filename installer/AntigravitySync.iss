@@ -6,7 +6,7 @@
 #endif
 
 [Setup]
-AppId={{A7E4B219-6C3D-4F8A-9B12-5D3E8F1A2C40}
+AppId={{8F6A9C3E-2D4B-4B7A-9C1E-7E8A3D5F2B10}
 AppName=Antigravity Sync
 AppVersion={#MyAppVersion}
 AppVerName=Antigravity Sync {#MyAppVersion}
