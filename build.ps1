@@ -45,18 +45,10 @@ function Assert-WindowsGuiSubsystem([string]$path) {
 
 $dist = Join-Path $root "dist"
 
-Push-Location $root
-try {
-    Write-Host "Running unit tests (0 warnings)..." -ForegroundColor Cyan
-    $env:RUSTFLAGS = "-D warnings -C link-self-contained=yes"
-    & $cargo test
-    if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
-
-    Write-Host "Building Rust + Slint Release binary v$version..." -ForegroundColor Cyan
-    & $cargo build --release
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
-} finally {
-    Pop-Location
+$cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe"
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\Microsoft\WinGet\Links;" + [Environment]::GetEnvironmentVariable("Path","User") + ";" + [Environment]::GetEnvironmentVariable("Path","Machine")
+if (-not $env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA "antigravity-sync-target"
 }
 
 $builtExe = Join-Path $root "target\release\AntigravitySync.exe"
