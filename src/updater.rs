@@ -5,14 +5,17 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "2.2.1";
+pub const APP_VERSION: &str = "2.3.0";
 pub const REPO_OWNER: &str = "Caspi7";
 pub const REPO_NAME: &str = "antigravity-sync";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Caspi7/antigravity-sync/releases";
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+const SILENT_INSTALLER_ARGS: [&str; 4] = ["/SP-", "/SILENT", "/NORESTART", "/UPDATE"];
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
@@ -150,6 +153,47 @@ pub fn compute_sha256(path: &Path) -> Result<String, String> {
     Ok(hex)
 }
 
+fn format_eta(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 1.0 {
+        return "<1s".to_string();
+    }
+    if seconds < 60.0 {
+        return format!("{}s", seconds.ceil() as u64);
+    }
+    let total = seconds.ceil() as u64;
+    format!("{}m {}s", total / 60, total % 60)
+}
+
+fn format_download_progress(
+    downloaded: u64,
+    total_bytes: Option<u64>,
+    elapsed: Duration,
+) -> (f32, String) {
+    if let Some(total) = total_bytes.filter(|&n| n > 0) {
+        let frac = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
+        let pct = (frac * 100.0).round() as i32;
+        let elapsed_secs = elapsed.as_secs_f64();
+        let eta_text = if downloaded > 0 && elapsed_secs >= 0.25 {
+            let speed = downloaded as f64 / elapsed_secs;
+            if speed > 0.0 {
+                let remaining = total.saturating_sub(downloaded) as f64;
+                format!("ETA {}", format_eta(remaining / speed))
+            } else {
+                "calculating ETA...".to_string()
+            }
+        } else {
+            "calculating ETA...".to_string()
+        };
+        (
+            frac,
+            format!("{pct}% — Downloading update... ({eta_text})"),
+        )
+    } else {
+        let mb = downloaded as f64 / (1024.0 * 1024.0);
+        (0.0, format!("Downloading update... ({mb:.1} MB)"))
+    }
+}
+
 pub fn download_and_verify_update(
     info: &UpdateInfo,
     on_progress: impl Fn(f32, String),
@@ -165,7 +209,8 @@ pub fn download_and_verify_update(
             }
         })
         .collect();
-    let temp_path = std::env::temp_dir().join(format!("AntigravitySync-Setup-v{safe_version}.exe"));
+    let temp_path =
+        std::env::temp_dir().join(format!("AntigravitySync_Setup_x64_{safe_version}.exe"));
 
     let user_agent = format!("AntigravitySync/{APP_VERSION}");
     let response = ureq::get(&info.installer_url)
@@ -178,7 +223,7 @@ pub fn download_and_verify_update(
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&n| n > 0);
 
-    on_progress(0.0, "0% — Downloading update...".to_string());
+    on_progress(0.0, "0% — Downloading update... (calculating ETA...)".to_string());
 
     {
         let file = File::create(&temp_path)
@@ -188,6 +233,8 @@ pub fn download_and_verify_update(
         let mut buf = [0u8; 65_536];
         let mut downloaded: u64 = 0;
         let mut last_pct: i32 = -1;
+        let start = Instant::now();
+        let mut last_emit = start;
 
         loop {
             let n = reader
@@ -202,15 +249,17 @@ pub fn download_and_verify_update(
             downloaded += n as u64;
 
             if let Some(total) = total_bytes {
-                let frac = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
+                let (frac, text) = format_download_progress(downloaded, Some(total), start.elapsed());
                 let pct = (frac * 100.0).round() as i32;
-                if pct != last_pct {
+                if pct != last_pct || last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
                     last_pct = pct;
-                    on_progress(frac, format!("{pct}% — Downloading update..."));
+                    last_emit = Instant::now();
+                    on_progress(frac, text);
                 }
-            } else {
-                let mb = downloaded as f64 / (1024.0 * 1024.0);
-                on_progress(0.0, format!("Downloading update... ({mb:.1} MB)"));
+            } else if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
+                last_emit = Instant::now();
+                let (frac, text) = format_download_progress(downloaded, None, start.elapsed());
+                on_progress(frac, text);
             }
         }
 
@@ -261,7 +310,7 @@ pub fn download_and_verify_update(
 
 pub fn launch_silent_installer(installer_path: &Path) -> Result<(), String> {
     Command::new(installer_path)
-        .arg("/S")
+        .args(SILENT_INSTALLER_ARGS)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -318,5 +367,44 @@ mod tests {
         assert!(compute_sha256(&missing_path).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_format_download_progress_and_eta() {
+        assert_eq!(format_eta(0.4), "<1s");
+        assert_eq!(format_eta(12.2), "13s");
+        assert_eq!(format_eta(125.0), "2m 5s");
+
+        let (frac, msg) = format_download_progress(
+            5_000_000,
+            Some(10_000_000),
+            Duration::from_secs(5),
+        );
+        assert!((frac - 0.5).abs() < 0.001);
+        assert_eq!(msg, "50% — Downloading update... (ETA 5s)");
+
+        let (frac_init, msg_init) = format_download_progress(
+            1_000,
+            Some(10_000_000),
+            Duration::from_millis(50),
+        );
+        assert!(frac_init < 0.01);
+        assert_eq!(msg_init, "0% — Downloading update... (calculating ETA...)");
+
+        let (frac_unk, msg_unk) = format_download_progress(
+            2 * 1024 * 1024,
+            None,
+            Duration::from_secs(2),
+        );
+        assert_eq!(frac_unk, 0.0);
+        assert_eq!(msg_unk, "Downloading update... (2.0 MB)");
+    }
+
+    #[test]
+    fn test_silent_installer_flags_for_inno() {
+        assert_eq!(
+            SILENT_INSTALLER_ARGS,
+            ["/SP-", "/SILENT", "/NORESTART", "/UPDATE"]
+        );
     }
 }

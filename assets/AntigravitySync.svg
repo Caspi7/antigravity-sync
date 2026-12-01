@@ -1,10 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Antigravity Sync cloud and sync arrows">
-  <rect x="12" y="12" width="232" height="232" rx="54" fill="#10334c"/>
-  <path d="M74 166h104a34 34 0 0 0 6-67A50 50 0 0 0 88 86a40 40 0 0 0-14 80z" fill="#5fc4e9"/>
-  <rect x="74" y="124" width="102" height="24" rx="12" fill="#e6f7ff"/>
-  <circle cx="164" cy="164" r="42" fill="#10334c"/>
-  <path d="M140 156a26 26 0 0 1 44-10" fill="none" stroke="#ffd373" stroke-width="13" stroke-linecap="round"/>
-  <path d="M174 134l12 12-16 4" fill="none" stroke="#ffd373" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M188 172a26 26 0 0 1-44 10" fill="none" stroke="#ffd373" stroke-width="13" stroke-linecap="round"/>
-  <path d="M154 194l-12-12 16-4" fill="none" stroke="#ffd373" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Antigravity Sync">
+  <defs>
+    <linearGradient id="teal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#0f766e"/>
+    </linearGradient>
+  </defs>
+  <path d="M 32 6 H 96 C 112 6 122 16 122 32 V 96 C 122 112 112 122 96 122 H 32 C 16 122 6 112 6 96 V 32 C 6 16 16 6 32 6 Z" fill="url(#teal)"/>
+  <g fill="#ffffff">
+    <path d="M 30.5 48 C 40 29 63 21 82.5 31.7 L 92 23 L 94 46 L 72 42 L 74.7 39.4 C 64 34.7 48.5 38 40 53.5 Z"/>
+    <path d="M 30.5 48 C 40 29 63 21 82.5 31.7 L 92 23 L 94 46 L 72 42 L 74.7 39.4 C 64 34.7 48.5 38 40 53.5 Z" transform="rotate(180 64 64)"/>
+  </g>
 </svg>

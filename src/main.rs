@@ -21,13 +21,13 @@ use updater::{
 };
 use win32::{
     install_or_repair_plugin, is_antigravity_running, is_plugin_installed, is_windows_dark_mode,
-    launch_antigravity, open_url, SingleInstanceGuard,
+    launch_antigravity, open_url, sync_window_frame, SingleInstanceGuard,
 };
 
 slint::include_modules!();
 
 const DEFAULT_RELEASE_NOTES: &str = "\
-Antigravity Sync v2.2.1 — Dynamic Plugin Node.js Discovery\n\n\
+Antigravity Sync v2.3.0 — Dynamic Plugin Node.js Discovery\n\n\
 • Dynamic Node.js & npm Lookup: 'Install Plugin' and the Setup installer now automatically detect Node.js in Antigravity's bundled folder, Program Files, AppData, NVM, Scoop, or PATH.\n\
 • Cross-Machine Plugin Health Check: Detects when a synced mcp_config.json points to a non-existent node.exe path from another PC so one click repairs it.";
 
@@ -54,8 +54,31 @@ fn next_theme(current: &str) -> String {
     match current.trim().to_ascii_lowercase().as_str() {
         "light" => "Dark".to_string(),
         "dark" => "Dark Blue".to_string(),
+        "dark blue" => "System".to_string(),
         _ => "Light".to_string(),
     }
+}
+
+fn apply_theme(ui: &MainWindow, theme: &str) {
+    let mode = theme_str_to_mode(theme);
+    let palette = ui.global::<Palette>();
+    if mode == ThemeMode::System {
+        palette.set_system_dark(is_windows_dark_mode());
+    }
+    palette.set_mode(mode);
+    ui.set_theme_label(SharedString::from(theme));
+    ui.invoke_sync_widget_theme();
+}
+
+fn sync_titlebar(ui: &MainWindow) {
+    let palette = ui.global::<Palette>();
+    sync_window_frame(
+        &ui.get_window_title(),
+        palette.get_dark(),
+        palette.get_header_bg(),
+        palette.get_border(),
+        palette.get_fg(),
+    );
 }
 
 fn format_bytes(bytes: u64, exists: bool) -> String {
@@ -393,19 +416,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let relaunch_arg = args.iter().any(|a| a.eq_ignore_ascii_case("--relaunch"));
 
     let loaded_settings = AppSettings::load();
-    let system_dark = is_windows_dark_mode();
-
     let ui = MainWindow::new()?;
     ui.set_app_version(SharedString::from(APP_VERSION));
     ui.set_sync_root(SharedString::from(loaded_settings.sync_root.as_str()));
     ui.set_auto_relaunch(loaded_settings.auto_relaunch);
     ui.set_auto_check_updates(loaded_settings.auto_check_updates);
-    ui.set_theme_label(SharedString::from(loaded_settings.theme.as_str()));
     ui.set_release_notes_text(SharedString::from(DEFAULT_RELEASE_NOTES));
-
-    let palette = ui.global::<Palette>();
-    palette.set_system_dark(system_dark);
-    palette.set_mode(theme_str_to_mode(&loaded_settings.theme));
+    apply_theme(&ui, &loaded_settings.theme);
 
     let state = Arc::new(Mutex::new(AppState {
         settings: loaded_settings,
@@ -579,8 +596,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 guard.settings.theme.clone()
             };
             if let Some(ui) = ui_w.upgrade() {
-                ui.set_theme_label(SharedString::from(new_theme.as_str()));
-                ui.global::<Palette>().set_mode(theme_str_to_mode(&new_theme));
+                apply_theme(&ui, &new_theme);
+                sync_titlebar(&ui);
             }
         });
     }
@@ -725,5 +742,8 @@ fn main() -> Result<(), slint::PlatformError> {
         spawn_update_check(ui.as_weak(), Arc::clone(&state), false);
     }
 
-    ui.run()
+    ui.show()?;
+    sync_titlebar(&ui);
+    slint::run_event_loop()?;
+    ui.hide()
 }

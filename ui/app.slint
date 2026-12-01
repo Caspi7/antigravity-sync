@@ -1,8 +1,8 @@
-import { CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { CheckBox, LineEdit, Palette as WidgetPalette, ScrollView } from "std-widgets.slint";
 import { Palette, ThemeMode } from "theme.slint";
 import { Action, SemanticPill, Meter } from "controls.slint";
 import { HelpGuideModal } from "guide.slint";
-import { ReleaseNotesModal } from "dialogs.slint";
+import { CommandMenu, ReleaseNotesModal } from "dialogs.slint";
 
 export { Palette, ThemeMode }
 
@@ -57,7 +57,7 @@ component SortHeaderCell inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "Antigravity Sync v" + app-version;
+    title: window-title;
     icon: @image-url("../assets/AntigravitySync.png");
     preferred-width: 1080px;
     preferred-height: 680px;
@@ -65,7 +65,8 @@ export component MainWindow inherits Window {
     min-height: 540px;
     background: Palette.bg;
 
-    in property <string> app-version: "2.2.1";
+    in property <string> app-version: "2.3.0";
+    out property <string> window-title: "Antigravity Sync v" + app-version;
     in property <string> theme-label: "System";
     in-out property <string> sync-root: "G:\\My Drive\\AntigravitySync";
     in-out property <bool> auto-relaunch: true;
@@ -106,12 +107,22 @@ export component MainWindow inherits Window {
 
     forward-focus: root-focus;
 
+    public function sync-widget-theme() {
+        WidgetPalette.color-scheme = Palette.color-scheme;
+    }
+
+    init => {
+        root.sync-widget-theme();
+        root-focus.focus();
+    }
+
     root-focus := FocusScope {
         width: 100%;
         height: 100%;
 
         key-pressed(event) => {
             if (event.text == Key.F1) {
+                more-popup.close();
                 root.show-release-notes = false;
                 root.show-guide = !root.show-guide;
                 return accept;
@@ -135,7 +146,7 @@ export component MainWindow inherits Window {
             spacing: 0px;
 
             // 1. Top Command Bar (46px, bottom-anchored 36px tab buttons)
-            Rectangle {
+            command-bar := Rectangle {
                 height: 46px;
                 vertical-stretch: 0;
                 background: Palette.header-bg;
@@ -249,41 +260,12 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if !root.update-available: Action {
-                        tab: true;
-                        label: root.checking-updates ? "Checking..." : "Check Updates";
-                        icon: "refresh";
-                        enabled: !root.is-busy && !root.checking-updates;
-                        hint: "Manually check GitHub Releases for a newer version";
-                        clicked => {
-                            root.check-updates();
-                        }
-                        hovered(h) => {
-                            root.hover-hint = h;
-                        }
-                    }
-
-                    Action {
-                        tab: true;
-                        tone: root.plugin-installed ? "success" : "warning";
-                        icon: "check";
-                        label: root.plugin-installed ? "Plugin Ready" : "Install Plugin";
-                        enabled: !root.is-busy;
-                        hint: "Install or repair the Antigravity Sync MCP plugin in ~/.gemini/config/plugins";
-                        clicked => {
-                            root.install-plugin-clicked();
-                        }
-                        hovered(h) => {
-                            root.hover-hint = h;
-                        }
-                    }
-
                     Action {
                         tab: true;
                         icon: "theme";
                         icon-tint: Palette.folder;
                         label: root.theme-label;
-                        hint: "Switch theme (Light -> Dark -> Dark Blue)";
+                        hint: "Switch theme (System → Light → Dark → Dark Blue → System)";
                         clicked => {
                             root.cycle-theme();
                         }
@@ -294,11 +276,13 @@ export component MainWindow inherits Window {
 
                     Action {
                         tab: true;
-                        icon: "notes";
-                        label: "Release Notes";
-                        hint: "View version info, release notes, and updates";
+                        icon: "more";
+                        width: 32px;
+                        horizontal-padding: 8px;
+                        hint: "More actions";
                         clicked => {
-                            root.show-release-notes = true;
+                            root.hover-hint = "";
+                            more-popup.show();
                         }
                         hovered(h) => {
                             root.hover-hint = h;
@@ -309,13 +293,47 @@ export component MainWindow inherits Window {
                         tab: true;
                         icon: "help";
                         icon-tint: Palette.drive;
-                        horizontal-padding: 10px;
+                        width: 32px;
+                        horizontal-padding: 8px;
                         hint: "Open Antigravity Sync Guide (F1)";
                         clicked => {
+                            root.show-release-notes = false;
                             root.show-guide = true;
                         }
                         hovered(h) => {
                             root.hover-hint = h;
+                        }
+                    }
+                }
+
+                more-popup := PopupWindow {
+                    x: command-bar.width - self.width - 10px;
+                    y: 46px;
+                    width: 224px;
+                    height: 144px;
+                    close-policy: close-on-click-outside;
+
+                    CommandMenu {
+                        width: 100%;
+                        height: 100%;
+                        checking-updates: root.checking-updates;
+                        is-busy: root.is-busy;
+                        plugin-installed: root.plugin-installed;
+                        auto-check-updates <=> root.auto-check-updates;
+                        release-notes => {
+                            more-popup.close();
+                            root.show-release-notes = true;
+                        }
+                        check-updates => {
+                            more-popup.close();
+                            root.check-updates();
+                        }
+                        auto-check-toggled => {
+                            root.settings-changed();
+                        }
+                        install-plugin => {
+                            more-popup.close();
+                            root.install-plugin-clicked();
                         }
                     }
                 }
@@ -412,7 +430,6 @@ export component MainWindow inherits Window {
                             Action {
                                 label: "Browse";
                                 icon: "folder";
-                                icon-tint: Palette.folder;
                                 height: 30px;
                                 enabled: !root.is-busy;
                                 hint: "Choose your cloud sync folder";
@@ -425,25 +442,12 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        VerticalLayout {
-                            spacing: 4px;
-
-                            CheckBox {
-                                text: "Auto-relaunch Antigravity";
-                                checked <=> root.auto-relaunch;
-                                enabled: !root.is-busy;
-                                toggled => {
-                                    root.settings-changed();
-                                }
-                            }
-
-                            CheckBox {
-                                text: "Check updates on startup";
-                                checked <=> root.auto-check-updates;
-                                enabled: !root.is-busy;
-                                toggled => {
-                                    root.settings-changed();
-                                }
+                        CheckBox {
+                            text: "Auto-relaunch Antigravity";
+                            checked <=> root.auto-relaunch;
+                            enabled: !root.is-busy;
+                            toggled => {
+                                root.settings-changed();
                             }
                         }
 

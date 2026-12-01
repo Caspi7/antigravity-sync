@@ -11,6 +11,7 @@ export component Action inherits Rectangle {
     in property <string> tone: "default";
     in property <string> hint;
     in property <length> horizontal-padding: 10px;
+    in property <LayoutAlignment> content-alignment: center;
 
     callback clicked();
     callback hovered(string);
@@ -71,7 +72,7 @@ export component Action inherits Rectangle {
         padding-left: root.horizontal-padding;
         padding-right: root.horizontal-padding;
         spacing: ((root.icon != "" || root.icon-text != "") && root.label != "") ? 5px : 0px;
-        alignment: center;
+        alignment: root.content-alignment;
 
         if root.icon != "": Image {
             width: 14px;
@@ -86,7 +87,9 @@ export component Action inherits Rectangle {
                 root.icon == "update" ? @image-url("icons/update.svg") :
                 root.icon == "theme" ? @image-url("icons/theme.svg") :
                 root.icon == "notes" ? @image-url("icons/notes.svg") :
+                root.icon == "more" ? @image-url("icons/more.svg") :
                 root.icon == "help" ? @image-url("icons/help.svg") :
+                root.icon == "settings" ? @image-url("icons/settings.svg") :
                 root.icon == "folder" ? @image-url("icons/folder.svg") :
                 root.icon == "save" ? @image-url("icons/save.svg") :
                 root.icon == "check" ? @image-url("icons/check.svg") :
@@ -96,6 +99,7 @@ export component Action inherits Rectangle {
                 !root.enabled ? Palette.disabled-fg :
                 root.primary ? #ffffff :
                 root.icon-tint != Colors.transparent ? root.icon-tint :
+                root.icon == "folder" ? Colors.transparent :
                 root.is-toned ? root.tone-ink : Palette.fg;
         }
 

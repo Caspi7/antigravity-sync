@@ -1,5 +1,3 @@
-import { Palette as WidgetPalette } from "std-widgets.slint";
-
 export enum ThemeMode { System, Light, Dark, DarkBlue }
 
 export global Palette {
@@ -9,9 +7,7 @@ export global Palette {
     out property <bool> dark: mode == ThemeMode.Dark || mode == ThemeMode.DarkBlue || (mode == ThemeMode.System && system-dark);
     out property <bool> dark-blue: mode == ThemeMode.DarkBlue;
 
-    changed dark => {
-        WidgetPalette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light;
-    }
+    out property <ColorScheme> color-scheme: dark ? ColorScheme.dark : ColorScheme.light;
 
     // Core canvas & surface tokens
     out property <color> bg: dark-blue ? #0f172a : (dark ? #202022 : #f3f3f5);

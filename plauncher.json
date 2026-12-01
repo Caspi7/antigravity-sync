@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "antigravity-sync",
+  "name": "Antigravity Sync",
+  "description": "Fluent Windows 11 desktop utility & launcher to sync Antigravity across machines.",
+  "architecture": "x86_64",
+  "channel": "stable",
+  "icon_path": "assets/AntigravitySync.png",
+  "installer": {
+    "kind": "inno",
+    "app_id": "A7E4B219-6C3D-4F8A-9B12-5D3E8F1A2C40",
+    "asset_pattern": "AntigravitySync_Setup_x64_{version}.exe",
+    "checksum_asset": "SHA256SUMS.txt"
+  },
+  "executable": {
+    "file_name": "AntigravitySync.exe",
+    "registry_key": "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{A7E4B219-6C3D-4F8A-9B12-5D3E8F1A2C40}_is1",
+    "install_dir_value": "InstallLocation",
+    "legacy_registry_keys": []
+  }
+}

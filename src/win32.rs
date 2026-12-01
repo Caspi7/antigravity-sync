@@ -2,6 +2,12 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -80,6 +86,49 @@ pub fn is_windows_dark_mode() -> bool {
         }
     }
     false
+}
+
+pub fn sync_window_frame(
+    title: &str,
+    dark: bool,
+    caption: slint::Color,
+    border: slint::Color,
+    text: slint::Color,
+) {
+    fn color_ref(color: slint::Color) -> u32 {
+        u32::from_le_bytes([color.red(), color.green(), color.blue(), 0])
+    }
+
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        // Slint's raw window handle feature is disabled. Find the titled window on this UI thread.
+        let thread_id = GetCurrentThreadId();
+        let mut hwnd = std::ptr::null_mut();
+        loop {
+            hwnd = FindWindowExW(std::ptr::null_mut(), hwnd, std::ptr::null(), title.as_ptr());
+            if hwnd.is_null() {
+                return;
+            }
+            if GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) == thread_id {
+                break;
+            }
+        }
+
+        for (attribute, value) in [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (DWMWA_CAPTION_COLOR, color_ref(caption)),
+            (DWMWA_BORDER_COLOR, color_ref(border)),
+            (DWMWA_TEXT_COLOR, color_ref(text)),
+        ] {
+            // Older Windows versions may reject individual attributes.
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute as u32,
+                (&value as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
 }
 
 pub fn is_process_running(image_name: &str) -> bool {
