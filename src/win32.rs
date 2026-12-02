@@ -1,4 +1,4 @@
-use std::os::windows::process::CommandExt;
+use std::os::windows::{fs::FileTypeExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
@@ -296,12 +296,32 @@ pub fn is_plugin_installed() -> bool {
     let Some(home) = dirs::home_dir().or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)) else {
         return false;
     };
-    let plugin_dir = home.join(".gemini").join("config").join("plugins").join("antigravity-sync");
+    let gemini_dir = home.join(".gemini");
+    let legacy_plugin_dir = gemini_dir.join("antigravity/plugins/antigravity-sync");
+    if !matches!(
+        legacy_plugin_dir.symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return false;
+    }
+
+    let plugin_dir = gemini_dir.join("config/plugins/antigravity-sync");
     let mcp_path = plugin_dir.join("mcp_config.json");
-    if !(plugin_dir.join("plugin.json").is_file()
-        && plugin_dir.join("server.mjs").is_file()
+    if !(plugin_dir.join("server.mjs").is_file()
         && mcp_path.is_file()
         && plugin_dir.join("node_modules").join("@modelcontextprotocol").join("sdk").is_dir())
+    {
+        return false;
+    }
+
+    let Ok(raw) = std::fs::read_to_string(plugin_dir.join("plugin.json")) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) else {
+        return false;
+    };
+    if manifest.get("version").and_then(serde_json::Value::as_str)
+        != Some(crate::updater::APP_VERSION)
     {
         return false;
     }
@@ -333,8 +353,9 @@ pub fn install_or_repair_plugin() -> Result<String, String> {
     let home = dirs::home_dir()
         .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
         .ok_or_else(|| "Could not locate %USERPROFILE%.".to_string())?;
-    let config_dir = home.join(".gemini").join("config");
-    let plugin_dir = config_dir.join("plugins").join("antigravity-sync");
+    let gemini_dir = home.join(".gemini");
+    let config_dir = gemini_dir.join("config");
+    let plugin_dir = config_dir.join("plugins/antigravity-sync");
     std::fs::create_dir_all(&plugin_dir)
         .map_err(|e| format!("Failed to create plugin folder: {e}"))?;
 
@@ -421,6 +442,21 @@ pub fn install_or_repair_plugin() -> Result<String, String> {
             &cfg_path,
             serde_json::to_string_pretty(&cfg).unwrap() + "\n",
         );
+    }
+
+    let legacy_plugin_dir = gemini_dir.join("antigravity/plugins/antigravity-sync");
+    let cleanup = match legacy_plugin_dir.symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(&legacy_plugin_dir),
+        Ok(metadata) if metadata.file_type().is_symlink_dir() => {
+            std::fs::remove_dir(&legacy_plugin_dir)
+        }
+        Ok(_) => std::fs::remove_file(&legacy_plugin_dir),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = cleanup {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("Failed to remove legacy plugin folder: {e}"));
+        }
     }
 
     Ok(format!(

@@ -1,4 +1,6 @@
 target/
 dist/
+plugin/node_modules/
+plugin/package-lock.json
 *.gz
 *.user

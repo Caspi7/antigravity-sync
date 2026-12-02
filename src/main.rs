@@ -27,9 +27,9 @@ use win32::{
 slint::include_modules!();
 
 const DEFAULT_RELEASE_NOTES: &str = "\
-Antigravity Sync v2.3.0 — Dynamic Plugin Node.js Discovery\n\n\
-• Dynamic Node.js & npm Lookup: 'Install Plugin' and the Setup installer now automatically detect Node.js in Antigravity's bundled folder, Program Files, AppData, NVM, Scoop, or PATH.\n\
-• Cross-Machine Plugin Health Check: Detects when a synced mcp_config.json points to a non-existent node.exe path from another PC so one click repairs it.";
+Antigravity Sync v2.3.1 — MCP App Sync Plugin Fix\n\n\
+• The MCP App Sync plugin uses the @modelcontextprotocol/ext-apps bridge and a Fluent UI with four themes.\n\
+• Install Plugin repairs outdated manifests and removes the legacy plugin copy that could shadow the current installation.";
 
 struct AppState {
     settings: AppSettings,

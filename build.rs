@@ -8,10 +8,12 @@ fn main() {
         if std::path::Path::new(icon_path).exists() {
             res.set_icon(icon_path);
         }
+        let pkg_ver = env!("CARGO_PKG_VERSION");
+        let file_ver = format!("{pkg_ver}.0");
         res.set("ProductName", "Antigravity Sync");
         res.set("FileDescription", "Antigravity Sync");
-        res.set("FileVersion", "2.2.3.0");
-        res.set("ProductVersion", "2.2.3");
+        res.set("FileVersion", &file_ver);
+        res.set("ProductVersion", pkg_ver);
         if res.compile().is_ok()
             && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
         {
