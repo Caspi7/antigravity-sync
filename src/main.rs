@@ -27,9 +27,9 @@ use win32::{
 slint::include_modules!();
 
 const DEFAULT_RELEASE_NOTES: &str = "\
-Antigravity Sync v2.3.1 — MCP App Sync Plugin Fix\n\n\
-• The MCP App Sync plugin uses the @modelcontextprotocol/ext-apps bridge and a Fluent UI with four themes.\n\
-• Install Plugin repairs outdated manifests and removes the legacy plugin copy that could shadow the current installation.";
+Antigravity Sync v2.3.2 — Reliable Plugin Push/Pull Launch\n\n\
+• Fixed SingleInstanceGuard conflict: Push/Pull from the MCP plugin or CLI now cleanly replaces any idle AntigravitySync.exe window instead of silently exiting.\n\
+• MCP App Sync plugin uses the @modelcontextprotocol/ext-apps bridge with Fluent 4-theme UI and multi-path exe discovery.";
 
 struct AppState {
     settings: AppSettings,
@@ -402,10 +402,6 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
-    let Some(guard) = SingleInstanceGuard::acquire() else {
-        return Ok(());
-    };
-
     let auto_mode = if args.iter().any(|a| a.eq_ignore_ascii_case("--push")) {
         Some(SyncMode::Push)
     } else if args.iter().any(|a| a.eq_ignore_ascii_case("--pull")) {
@@ -414,6 +410,23 @@ fn main() -> Result<(), slint::PlatformError> {
         None
     };
     let relaunch_arg = args.iter().any(|a| a.eq_ignore_ascii_case("--relaunch"));
+
+    let guard = match SingleInstanceGuard::acquire() {
+        Some(g) => g,
+        None if auto_mode.is_some() => {
+            // Replace an idle existing GUI instance when invoked with --push / --pull.
+            let my_pid = std::process::id();
+            let _ = std::process::Command::new("taskkill.exe")
+                .args(["/F", "/FI", &format!("PID ne {my_pid}"), "/IM", "AntigravitySync.exe"])
+                .output();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            match SingleInstanceGuard::acquire() {
+                Some(g) => g,
+                None => return Ok(()),
+            }
+        }
+        None => return Ok(()),
+    };
 
     let loaded_settings = AppSettings::load();
     let ui = MainWindow::new()?;

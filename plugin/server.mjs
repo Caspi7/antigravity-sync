@@ -6,12 +6,12 @@ import {
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 const APP_URI = "ui://sync/app.html";
-const APP_VERSION = "2.3.1";
+const APP_VERSION = "2.3.2";
 
 function resolveSyncExe() {
   const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || "", "AppData", "Local");
@@ -256,6 +256,11 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         isError: true,
         content: [{ type: "text", text: `AntigravitySync.exe not found at ${exe}. Please install or update Antigravity Sync.` }],
       };
+    }
+    if (mode !== "Open") {
+      try {
+        execFileSync("taskkill.exe", ["/F", "/IM", "AntigravitySync.exe"], { stdio: "ignore", windowsHide: true });
+      } catch {}
     }
     const cliArgs = mode === "Open" ? [] : [mode === "Pull" ? "--pull" : "--push", "--relaunch"];
     const child = spawn(exe, cliArgs, { detached: true, stdio: "ignore", windowsHide: false });

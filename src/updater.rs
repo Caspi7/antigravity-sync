@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "2.3.1";
+pub const APP_VERSION: &str = "2.3.2";
 pub const REPO_OWNER: &str = "Caspi7";
 pub const REPO_NAME: &str = "antigravity-sync";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Caspi7/antigravity-sync/releases";
