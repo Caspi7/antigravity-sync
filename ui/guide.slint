@@ -196,10 +196,26 @@ export component HelpGuideModal inherits Rectangle {
 
                                     GuideCard {
                                         heading: "Synced Antigravity Data Targets";
-                                        badge-text: "9 Targets";
+                                        badge-text: "11 Targets";
                                         badge-tone: "drive";
-                                        body: "Antigravity Sync mirrors Conversations, Brain Artifacts, Annotations, Config & Skills, Global Storage, Workspace Storage, AgyHub Summaries, Chat Index DB, and Antigravity State between this PC and your cloud sync folder.";
+                                        body: "Antigravity Sync syncs Conversations, Brain Artifacts, Annotations, Config & Skills, Global Storage, Workspace Storage, AgyHub Summaries, Chat Index DB, Antigravity State, Projects & Folders, and Project Order & Layout between this PC and your cloud sync folder.";
                                         note: "Use the sidebar checkboxes to choose which targets are active during Push and Pull.";
+                                    }
+
+                                    GuideCard {
+                                        heading: "Projects & Folders Sync";
+                                        badge-text: "Smart Merge";
+                                        badge-tone: "teal";
+                                        body: "Projects & Folders syncs %USERPROFILE%\\.gemini\\config\\projects. Project Order & Layout syncs %APPDATA%\\Antigravity\\app_storage.json with a smart union merge that preserves machine-local window and login state.";
+                                        note: "Chat project_id and group_id values are preserved so chats stay linked to their projects and groups.";
+                                    }
+
+                                    GuideCard {
+                                        heading: "Fast Parallel Scanning";
+                                        badge-text: "Refresh";
+                                        badge-tone: "drive";
+                                        body: "Refresh scans targets concurrently using fast Win32 file enumeration. Results stream into the grid immediately as each target finishes.";
+                                        note: "You can inspect completed rows while the remaining targets are still scanning.";
                                     }
 
                                     GuideCard {
@@ -221,6 +237,14 @@ export component HelpGuideModal inherits Rectangle {
 
                                 if root.active-tab == 1: VerticalLayout {
                                     spacing: 10px;
+
+                                    GuideCard {
+                                        heading: "Live Activity & Stall Indicator";
+                                        badge-text: "Live";
+                                        badge-tone: "success";
+                                        body: "During sync, a green Active · Xs pill shows real-time liveness. An amber Waiting on Drive I/O · Xs pill means Drive file access is taking longer; the timer keeps updating so you can see the app is responsive.";
+                                        note: "Refresh shows Scanning X/11 as targets finish. Use Cancel to stop a sync or a slow Drive scan.";
+                                    }
 
                                     GuideCard {
                                         heading: "Push (This PC → Cloud Drive)";

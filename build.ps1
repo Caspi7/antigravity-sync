@@ -22,6 +22,7 @@ function Find-Iscc {
     if ($cmd) { return $cmd.Source }
     $candidates = @(
         "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+        "$env:LOCALAPPDATA\Programs\Antigravity IDE\resources\app\node_modules\innosetup\bin\ISCC.exe",
         "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
         "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
     )
@@ -47,11 +48,21 @@ $dist = Join-Path $root "dist"
 
 $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe"
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\Microsoft\WinGet\Links;" + [Environment]::GetEnvironmentVariable("Path","User") + ";" + [Environment]::GetEnvironmentVariable("Path","Machine")
+if ($mingwBin) { $env:PATH = "$mingwBin\bin;$env:PATH" }
+if (-not $env:RUSTFLAGS) {
+    $env:RUSTFLAGS = "-C link-self-contained=yes"
+}
 if (-not $env:CARGO_TARGET_DIR) {
     $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA "antigravity-sync-target"
 }
+$targetDir = $env:CARGO_TARGET_DIR
 
-$builtExe = Join-Path $root "target\release\AntigravitySync.exe"
+Write-Host "Building Antigravity Sync v$version (release)..." -ForegroundColor Cyan
+& $cargo build --release
+if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed with exit code $LASTEXITCODE" }
+
+$payloadDir = Join-Path $targetDir "release"
+$builtExe = Join-Path $payloadDir "AntigravitySync.exe"
 Assert-WindowsGuiSubsystem $builtExe
 
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
@@ -63,7 +74,6 @@ Assert-WindowsGuiSubsystem $appExe
 
 $iscc = Find-Iscc
 $issPath = Join-Path $root "installer\AntigravitySync.iss"
-$payloadDir = Join-Path $root "target\release"
 
 Write-Host "Compiling Inno Setup installer v$version..." -ForegroundColor Cyan
 & $iscc "/DMyAppVersion=$version" "/DPayloadDir=$payloadDir" $issPath

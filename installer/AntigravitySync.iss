@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.3.2"
+  #define MyAppVersion "2.4.0"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\target\release"
@@ -188,6 +188,8 @@ var
   FileName, DownloadUrl, TempFile, DestFile, PromptMsg: string;
   ErrorCode: Integer;
 begin
+  Exec('taskkill.exe', '/F /IM AntigravitySync.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ErrorCode);
+  Sleep(300);
   Result := True;
 
   if IsSilentOrUpdate then
@@ -261,8 +263,8 @@ var
   ResultCode: Integer;
 begin
   Result := '';
-  if Exec('taskkill.exe', '/F /IM AntigravitySync.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    Sleep(300);
+  Exec('taskkill.exe', '/F /IM AntigravitySync.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(300);
 end;
 
 function JsonEscape(const Value: string): string;

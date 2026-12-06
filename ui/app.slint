@@ -65,17 +65,20 @@ export component MainWindow inherits Window {
     min-height: 540px;
     background: Palette.bg;
 
-    in property <string> app-version: "2.3.2";
+    in property <string> app-version: "2.4.0";
     out property <string> window-title: "Antigravity Sync v" + app-version;
     in property <string> theme-label: "System";
     in-out property <string> sync-root: "G:\\My Drive\\AntigravitySync";
     in-out property <bool> auto-relaunch: true;
     in-out property <bool> auto-check-updates: true;
     in property <bool> is-busy: false;
+    in property <bool> is-scanning: false;
     in property <bool> antigravity-running: false;
     in property <bool> plugin-installed: false;
     in property <float> progress: 0.0;
     in property <string> status-text: "Ready";
+    in property <string> activity-label: "";
+    in property <string> activity-tone: "success";
     in property <string> log-text: "";
     in property <[TargetRow]> targets;
     in-out property <int> selected-row: -1;
@@ -232,8 +235,8 @@ export component MainWindow inherits Window {
                         tone: "danger";
                         label: "Cancel";
                         icon: "close";
-                        enabled: root.is-busy;
-                        hint: "Cancel the currently running sync operation";
+                        enabled: root.is-busy || root.is-scanning;
+                        hint: "Cancel the current sync or local and Drive scan";
                         clicked => {
                             root.cancel-clicked();
                         }
@@ -367,6 +370,17 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
+                    }
+
+                    if root.activity-label != "": VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+
+                        SemanticPill {
+                            dot: true;
+                            text: root.activity-label;
+                            tone: root.activity-tone;
+                        }
                     }
 
                     VerticalLayout {

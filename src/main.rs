@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use sync::{default_targets, run_sync, scan_target_stats, SyncMode, TargetStat};
+use sync::{default_targets, run_sync, scan_target_stats_streaming, SyncMode, TargetStat};
 use updater::{
     check_for_update, download_and_verify_update, launch_silent_installer, UpdateInfo,
     APP_VERSION, RELEASES_PAGE_URL,
@@ -27,9 +27,11 @@ use win32::{
 slint::include_modules!();
 
 const DEFAULT_RELEASE_NOTES: &str = "\
-Antigravity Sync v2.3.2 — Reliable Plugin Push/Pull Launch\n\n\
-• Fixed SingleInstanceGuard conflict: Push/Pull from the MCP plugin or CLI now cleanly replaces any idle AntigravitySync.exe window instead of silently exiting.\n\
-• MCP App Sync plugin uses the @modelcontextprotocol/ext-apps bridge with Fluent 4-theme UI and multi-path exe discovery.";
+Antigravity Sync v2.4.0 — Projects/Folders Sync, Fast Parallel Scan & Live Liveness Indicator\n\n\
+• Added Projects & Folders sync (%USERPROFILE%\\.gemini\\config\\projects), smart app_storage.json merge (projectsOrder union + layout/sidebar state), and project_id/group_id preservation in Chat Index DB.\n\
+• Eliminated multi-minute Conversations sync stalls: single-pass snapshots, idle 32-byte WAL fast-skip, local-temp SQLite verification, mtime preservation, and live per-file progress.\n\
+• Added real-time activity/stall indicator pill (green Active vs amber Waiting on Drive I/O) and 1-second sync heartbeat.\n\
+• Replaced sequential 150s scan with parallel Win32 FindFirstFileExW directory walking and streaming grid updates (with Cancel support).";
 
 struct AppState {
     settings: AppSettings,
@@ -38,6 +40,7 @@ struct AppState {
     sort_asc: bool,
     pending_update: Option<UpdateInfo>,
     cancel_flag: Option<Arc<AtomicBool>>,
+    scan_cancel: Option<Arc<AtomicBool>>,
     single_instance: Option<SingleInstanceGuard>,
 }
 
@@ -190,26 +193,135 @@ fn spawn_refresh(
     state: Arc<Mutex<AppState>>,
     refresh_seq: Arc<AtomicU64>,
 ) {
+    spawn_refresh_impl(ui_weak, state, refresh_seq, false);
+}
+
+fn spawn_refresh_impl(
+    ui_weak: slint::Weak<MainWindow>,
+    state: Arc<Mutex<AppState>>,
+    refresh_seq: Arc<AtomicU64>,
+    manual: bool,
+) {
     let seq = refresh_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let sync_root = {
-        let guard = state.lock().unwrap();
-        PathBuf::from(guard.settings.sync_root.trim())
+    let scan_cancel = Arc::new(AtomicBool::new(false));
+    let (sync_root, is_syncing, total_targets) = {
+        let mut guard = state.lock().unwrap();
+        if let Some(prev_cancel) = guard.scan_cancel.replace(Arc::clone(&scan_cancel)) {
+            prev_cancel.store(true, Ordering::Relaxed);
+        }
+        (
+            PathBuf::from(guard.settings.sync_root.trim()),
+            guard.cancel_flag.is_some(),
+            default_targets().len(),
+        )
     };
 
+    if !is_syncing {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_is_scanning(true);
+            ui.set_activity_label(SharedString::from(format!("Scanning 0/{total_targets} · 0s")));
+            ui.set_activity_tone(SharedString::from("drive"));
+            if manual {
+                append_log(&ui, &format!("Scanning {total_targets} targets in parallel..."));
+            }
+        }
+    }
+
     thread::spawn(move || {
+        let scan_start = std::time::Instant::now();
         let running = is_antigravity_running();
         let plugin_ok = is_plugin_installed();
-        let stats = scan_target_stats(&sync_root);
+
+        {
+            let ui_status = ui_weak.clone();
+            let rseq = Arc::clone(&refresh_seq);
+            let _ = slint::invoke_from_event_loop(move || {
+                if rseq.load(Ordering::SeqCst) != seq {
+                    return;
+                }
+                if let Some(ui) = ui_status.upgrade() {
+                    ui.set_antigravity_running(running);
+                    ui.set_plugin_installed(plugin_ok);
+                }
+            });
+        }
+
+        let ui_stream = Mutex::new(ui_weak.clone());
+        let state_stream = Arc::clone(&state);
+        let rseq_stream = Arc::clone(&refresh_seq);
+        let cancel_stream = Arc::clone(&scan_cancel);
+
+        let stats = scan_target_stats_streaming(
+            &sync_root,
+            Arc::clone(&scan_cancel),
+            move |stat, done, total| {
+                let ui_cb = ui_stream.lock().unwrap().clone();
+                let st_cb = Arc::clone(&state_stream);
+                let seq_cb = Arc::clone(&rseq_stream);
+                let cancel_cb = Arc::clone(&cancel_stream);
+                let elapsed = scan_start.elapsed().as_secs_f32();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if seq_cb.load(Ordering::SeqCst) != seq || cancel_cb.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some(ui) = ui_cb.upgrade() {
+                        let is_syncing = {
+                            let mut guard = st_cb.lock().unwrap();
+                            if let Some(existing) =
+                                guard.stats.iter_mut().find(|s| s.name == stat.name)
+                            {
+                                *existing = stat;
+                            } else {
+                                guard.stats.push(stat);
+                            }
+                            refresh_rows_in_ui(&ui, &guard);
+                            guard.cancel_flag.is_some()
+                        };
+                        if !is_syncing {
+                            ui.set_activity_label(SharedString::from(format!(
+                                "Scanning {done}/{total} · {elapsed:.1}s"
+                            )));
+                            ui.set_activity_tone(SharedString::from("drive"));
+                        }
+                    }
+                });
+            },
+        );
+
+        let elapsed = scan_start.elapsed().as_secs_f32();
+        let was_cancelled = scan_cancel.load(Ordering::Relaxed);
         let _ = slint::invoke_from_event_loop(move || {
             if refresh_seq.load(Ordering::SeqCst) != seq {
                 return;
             }
-            if let Some(ui) = ui_weak.upgrade() {
-                ui.set_antigravity_running(running);
-                ui.set_plugin_installed(plugin_ok);
+            let (is_syncing, count) = {
                 let mut guard = state.lock().unwrap();
-                guard.stats = stats;
-                refresh_rows_in_ui(&ui, &guard);
+                guard.scan_cancel = None;
+                let count = if !was_cancelled {
+                    let len = stats.len();
+                    guard.stats = stats;
+                    len
+                } else {
+                    guard.stats.len()
+                };
+                if let Some(ui) = ui_weak.upgrade() {
+                    refresh_rows_in_ui(&ui, &guard);
+                }
+                (guard.cancel_flag.is_some(), count)
+            };
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_is_scanning(false);
+                if !is_syncing {
+                    ui.set_activity_label(SharedString::new());
+                    if was_cancelled {
+                        ui.set_status_text(SharedString::from("Scan cancelled."));
+                        if manual {
+                            append_log(&ui, "Scan cancelled by user.");
+                        }
+                    } else if manual {
+                        append_log(&ui, &format!("Refreshed {count} targets in {elapsed:.1}s."));
+                    }
+                }
             }
         });
     });
@@ -228,6 +340,10 @@ fn start_sync_task(
         if guard.cancel_flag.is_some() {
             return;
         }
+        if let Some(sc) = guard.scan_cancel.take() {
+            sc.store(true, Ordering::Relaxed);
+        }
+        refresh_seq.fetch_add(1, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
         guard.cancel_flag = Some(Arc::clone(&cancel));
         (
@@ -239,8 +355,11 @@ fn start_sync_task(
     };
 
     if let Some(ui) = ui_weak.upgrade() {
+        ui.set_is_scanning(false);
         ui.set_is_busy(true);
         ui.set_progress(0.0);
+        ui.set_activity_label(SharedString::from("Active · 0s"));
+        ui.set_activity_tone(SharedString::from("success"));
         ui.set_status_text(SharedString::from(match mode {
             SyncMode::Push => "Starting Push...",
             SyncMode::Pull => "Starting Pull...",
@@ -271,6 +390,10 @@ fn start_sync_task(
                     if let Some(ui) = ui_cb.upgrade() {
                         ui.set_progress((prog.percent / 100.0).clamp(0.0, 1.0));
                         ui.set_status_text(SharedString::from(prog.status_text));
+                        ui.set_activity_label(SharedString::from(prog.activity_label));
+                        if !prog.activity_tone.is_empty() {
+                            ui.set_activity_tone(SharedString::from(prog.activity_tone));
+                        }
                         if let Some(line) = prog.log_line {
                             append_log(&ui, &line);
                         }
@@ -299,6 +422,7 @@ fn start_sync_task(
             }
             if let Some(ui) = ui_done.upgrade() {
                 ui.set_is_busy(false);
+                ui.set_activity_label(SharedString::new());
                 match result {
                     Ok(summary) => {
                         ui.set_progress(1.0);
@@ -444,6 +568,7 @@ fn main() -> Result<(), slint::PlatformError> {
         sort_asc: true,
         pending_update: None,
         cancel_flag: None,
+        scan_cancel: None,
         single_instance: Some(guard),
     }));
     let refresh_seq = Arc::new(AtomicU64::new(0));
@@ -498,7 +623,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let st = Arc::clone(&state);
         let rseq = Arc::clone(&refresh_seq);
         ui.on_refresh_clicked(move || {
-            spawn_refresh(ui_w.clone(), Arc::clone(&st), Arc::clone(&rseq));
+            spawn_refresh_impl(ui_w.clone(), Arc::clone(&st), Arc::clone(&rseq), true);
         });
     }
 
@@ -508,6 +633,8 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_cancel_clicked(move || {
             let guard = st.lock().unwrap();
             if let Some(flag) = &guard.cancel_flag {
+                flag.store(true, Ordering::SeqCst);
+            } else if let Some(flag) = &guard.scan_cancel {
                 flag.store(true, Ordering::SeqCst);
             }
         });

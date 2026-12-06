@@ -2,9 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// All 9 default Antigravity sync target names, in display/execution order.
-pub const DEFAULT_TARGET_NAMES: [&str; 9] = [
+/// All 11 default Antigravity sync target names, in display/execution order.
+pub const DEFAULT_TARGET_NAMES: [&str; 11] = [
     "conversations",
+    "projects",
+    "app_storage",
     "brain",
     "annotations",
     "config",
@@ -22,7 +24,7 @@ const DEFAULT_SYNC_ROOT: &str = r"G:\My Drive\AntigravitySync";
 const DEFAULT_THEME: &str = "System";
 
 /// Current settings schema version for one-time migrations (e.g. adding new default targets).
-pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
 
 /// Persistent user configuration stored in `%APPDATA%\AntigravitySync\settings.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -85,10 +87,15 @@ impl AppSettings {
 
         settings.theme = normalize_theme(&settings.theme);
 
-        // One-time migration for upgrades from v2.0.0/v2.0.1 (which only had 7 targets):
-        // auto-enable Chat Index DB & Antigravity State so pulled chats show up in the sidebar.
-        if settings.schema_version < SETTINGS_SCHEMA_VERSION {
-            for required in ["conversation_summaries", "antigravity_state"] {
+        // Apply each migration independently so existing target choices remain intact.
+        for (version, additions) in [
+            (2, ["conversation_summaries", "antigravity_state"]),
+            (3, ["projects", "app_storage"]),
+        ] {
+            if settings.schema_version >= version {
+                continue;
+            }
+            for required in additions {
                 if !settings
                     .enabled_targets
                     .iter()
@@ -97,8 +104,8 @@ impl AppSettings {
                     settings.enabled_targets.push(required.to_string());
                 }
             }
-            settings.schema_version = SETTINGS_SCHEMA_VERSION;
         }
+        settings.schema_version = settings.schema_version.max(SETTINGS_SCHEMA_VERSION);
 
         settings
     }
@@ -197,11 +204,13 @@ mod tests {
         assert_eq!(s.theme, "System");
         assert!(s.auto_relaunch);
         assert!(s.auto_check_updates);
-        assert_eq!(s.enabled_targets.len(), 9);
+        assert_eq!(s.enabled_targets.len(), 11);
         assert_eq!(
             s.enabled_targets,
             vec![
                 "conversations",
+                "projects",
+                "app_storage",
                 "brain",
                 "annotations",
                 "config",
@@ -267,7 +276,7 @@ mod tests {
         assert_eq!(loaded.theme, "Dark Blue");
         assert!(!loaded.auto_relaunch);
         assert!(loaded.auto_check_updates);
-        assert_eq!(loaded.enabled_targets.len(), 9);
+        assert_eq!(loaded.enabled_targets.len(), 11);
 
         let invalid_theme_path = dir.join("invalid_theme.json");
         fs::write(&invalid_theme_path, r#"{"theme": "NeonGreen"}"#).expect("write invalid theme");
@@ -309,7 +318,32 @@ mod tests {
         assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
         assert!(loaded.enabled_targets.iter().any(|t| t == "conversation_summaries"));
         assert!(loaded.enabled_targets.iter().any(|t| t == "antigravity_state"));
+        assert!(loaded.enabled_targets.iter().any(|t| t == "projects"));
+        assert!(loaded.enabled_targets.iter().any(|t| t == "app_storage"));
+        assert_eq!(loaded.enabled_targets.len(), 11);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_v2_adds_project_targets_without_reenabling_disabled_chat_targets() {
+        let dir = unique_temp_dir("migrate_v2");
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"schema_version":2,"enabled_targets":["brain","PROJECTS"]}"#).unwrap();
+        let loaded = AppSettings::load_from_path(&path);
+        assert_eq!(loaded.schema_version, 3);
+        assert_eq!(loaded.enabled_targets, ["brain", "PROJECTS", "app_storage"]);
+        loaded.save_to_path(&path).unwrap();
+        assert_eq!(AppSettings::load_from_path(&path), loaded);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_v3_preserves_explicitly_disabled_targets() {
+        let dir = unique_temp_dir("v3_choices");
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"schema_version":3,"enabled_targets":["brain"]}"#).unwrap();
+        assert_eq!(AppSettings::load_from_path(&path).enabled_targets, ["brain"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
