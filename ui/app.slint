@@ -71,6 +71,7 @@ export component MainWindow inherits Window {
     in-out property <string> sync-root: "G:\\My Drive\\AntigravitySync";
     in-out property <bool> auto-relaunch: true;
     in-out property <bool> auto-check-updates: true;
+    in-out property <bool> auto-import-t3: true;
     in property <bool> is-busy: false;
     in property <bool> is-scanning: false;
     in property <bool> antigravity-running: false;
@@ -324,6 +325,7 @@ export component MainWindow inherits Window {
                         is-busy: root.is-busy;
                         plugin-installed: root.plugin-installed;
                         auto-check-updates <=> root.auto-check-updates;
+                        auto-import-t3 <=> root.auto-import-t3;
                         release-notes => {
                             more-popup.close();
                             root.show-release-notes = true;

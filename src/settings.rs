@@ -39,6 +39,8 @@ pub struct AppSettings {
     pub auto_relaunch: bool,
     #[serde(default = "default_true", alias = "AutoCheckUpdates")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true", alias = "AutoImportT3")]
+    pub auto_import_t3: bool,
     #[serde(default = "default_enabled_targets", alias = "EnabledTargets")]
     pub enabled_targets: Vec<String>,
 }
@@ -51,6 +53,7 @@ impl Default for AppSettings {
             theme: default_theme(),
             auto_relaunch: true,
             auto_check_updates: true,
+            auto_import_t3: true,
             enabled_targets: default_enabled_targets(),
         }
     }
@@ -234,6 +237,7 @@ mod tests {
             theme: "Dark Blue".to_string(),
             auto_relaunch: false,
             auto_check_updates: false,
+            auto_import_t3: false,
             enabled_targets: vec!["conversations".to_string(), "brain".to_string()],
         };
 

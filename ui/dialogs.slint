@@ -12,6 +12,7 @@ export component CommandMenu inherits Rectangle {
     in property <bool> is-busy;
     in property <bool> plugin-installed;
     in-out property <bool> auto-check-updates;
+    in-out property <bool> auto-import-t3;
 
     callback release-notes();
     callback check-updates();
@@ -68,6 +69,18 @@ export component CommandMenu inherits Rectangle {
             icon: "folder";
             enabled: !root.is-busy;
             clicked => { root.import-t3(); }
+        }
+
+        HorizontalLayout {
+            height: 30px;
+            padding-left: 10px;
+
+            CheckBox {
+                text: "Auto-import to T3 Code";
+                checked <=> root.auto-import-t3;
+                enabled: !root.is-busy;
+                toggled => { root.auto-check-toggled(); }
+            }
         }
     }
 }

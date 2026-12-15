@@ -336,7 +336,7 @@ fn start_sync_task(
     state: Arc<Mutex<AppState>>,
     refresh_seq: Arc<AtomicU64>,
 ) {
-    let (sync_root, enabled_targets, relaunch, cancel) = {
+    let (sync_root, enabled_targets, relaunch, auto_import_t3, cancel) = {
         let mut guard = state.lock().unwrap();
         if guard.cancel_flag.is_some() {
             return;
@@ -351,6 +351,7 @@ fn start_sync_task(
             PathBuf::from(guard.settings.sync_root.trim()),
             guard.settings.enabled_targets.clone(),
             relaunch_override.unwrap_or(guard.settings.auto_relaunch),
+            guard.settings.auto_import_t3,
             cancel,
         )
     };
@@ -403,6 +404,12 @@ fn start_sync_task(
             },
         );
 
+        let t3_msg = if result.is_ok() && auto_import_t3 {
+            t3::auto_import_if_t3_installed()
+        } else {
+            None
+        };
+
         let relaunch_msg = match (&result, relaunch) {
             (Ok(_), true) => match launch_antigravity() {
                 Ok(()) => Some("Relaunched Antigravity.".to_string()),
@@ -429,6 +436,9 @@ fn start_sync_task(
                         ui.set_progress(1.0);
                         ui.set_status_text(SharedString::from(&summary));
                         append_log(&ui, &summary);
+                        if let Some(msg) = t3_msg {
+                            append_log(&ui, &msg);
+                        }
                         if let Some(msg) = relaunch_msg {
                             append_log(&ui, &msg);
                         }
@@ -559,6 +569,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_sync_root(SharedString::from(loaded_settings.sync_root.as_str()));
     ui.set_auto_relaunch(loaded_settings.auto_relaunch);
     ui.set_auto_check_updates(loaded_settings.auto_check_updates);
+    ui.set_auto_import_t3(loaded_settings.auto_import_t3);
     ui.set_release_notes_text(SharedString::from(DEFAULT_RELEASE_NOTES));
     apply_theme(&ui, &loaded_settings.theme);
 
@@ -682,6 +693,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     guard.settings.sync_root = new_root;
                     guard.settings.auto_relaunch = ui.get_auto_relaunch();
                     guard.settings.auto_check_updates = ui.get_auto_check_updates();
+                    guard.settings.auto_import_t3 = ui.get_auto_import_t3();
                     let _ = guard.settings.save();
                     changed
                 };
@@ -910,8 +922,26 @@ fn main() -> Result<(), slint::PlatformError> {
             Arc::clone(&state),
             Arc::clone(&refresh_seq),
         );
-    } else if state.lock().unwrap().settings.auto_check_updates {
-        spawn_update_check(ui.as_weak(), Arc::clone(&state), false);
+    } else {
+        let (check_updates, auto_t3) = {
+            let guard = state.lock().unwrap();
+            (guard.settings.auto_check_updates, guard.settings.auto_import_t3)
+        };
+        if check_updates {
+            spawn_update_check(ui.as_weak(), Arc::clone(&state), false);
+        }
+        if auto_t3 {
+            let ui_t3 = ui.as_weak();
+            thread::spawn(move || {
+                if let Some(msg) = t3::auto_import_if_t3_installed() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_t3.upgrade() {
+                            append_log(&ui, &msg);
+                        }
+                    });
+                }
+            });
+        }
     }
 
     ui.show()?;
