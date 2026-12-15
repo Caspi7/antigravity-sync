@@ -247,7 +247,8 @@ pub fn import_all_to_t3_with_config(
 
             // Merge extra folders into tracked_folders_json (preserving any user-added folders).
             let merged_tracked = merge_tracked_folders(&canonical.tracked_folders_json, extra_folders);
-            if merged_tracked != canonical.tracked_folders_json {
+            let tracked_changed = merged_tracked != canonical.tracked_folders_json;
+            if tracked_changed {
                 tx.execute(
                     "UPDATE projection_projects SET tracked_folders_json = ?1, updated_at = ?2 WHERE project_id = ?3",
                     params![merged_tracked, now_iso, canonical.project_id],
@@ -256,16 +257,40 @@ pub fn import_all_to_t3_with_config(
             }
 
             // Update title to Antigravity project name only if user didn't customize it.
-            if group.from_antigravity && !canonical.has_custom_title && canonical.title != group.title {
+            let title_changed = group.from_antigravity && !canonical.has_custom_title && canonical.title != group.title;
+            let effective_title = if title_changed {
                 tx.execute(
                     "UPDATE projection_projects SET title = ?1, updated_at = ?2 WHERE project_id = ?3",
                     params![group.title, now_iso, canonical.project_id],
                 )
                 .map_err(|e| format!("Failed to update project title: {e}"))?;
+                &group.title
+            } else {
+                &canonical.title
+            };
+
+            if tracked_changed || title_changed {
+                let tracked_val: Value =
+                    serde_json::from_str(&merged_tracked).unwrap_or_else(|_| json!([]));
+                let meta_payload = json!({
+                    "projectId": canonical.project_id,
+                    "title": effective_title,
+                    "trackedFolders": tracked_val,
+                    "updatedAt": now_iso,
+                });
+                append_project_event(
+                    &tx,
+                    &canonical.project_id,
+                    "project.meta-updated",
+                    &meta_payload,
+                    &now_iso,
+                    now_nanos,
+                    idx,
+                )?;
             }
 
             // Consolidate any secondary auto-created sub-projects in the same group.
-            for other in &matched_existing {
+            for (sub_idx, other) in matched_existing.iter().enumerate() {
                 if other.project_id == canonical.project_id || other.has_custom_title || other.is_pinned {
                     continue;
                 }
@@ -283,6 +308,19 @@ pub fn import_all_to_t3_with_config(
                     params![now_iso, other.project_id],
                 )
                 .map_err(|e| format!("Failed to soft-delete consolidated sub-project: {e}"))?;
+                let del_payload = json!({
+                    "projectId": other.project_id,
+                    "deletedAt": now_iso,
+                });
+                append_project_event(
+                    &tx,
+                    &other.project_id,
+                    "project.deleted",
+                    &del_payload,
+                    &now_iso,
+                    now_nanos,
+                    idx * 100 + sub_idx + 1,
+                )?;
             }
 
             projects_skipped += 1;
@@ -441,6 +479,8 @@ pub fn import_all_to_t3_with_config(
             }
         }
     }
+
+    reconcile_missing_project_events(&tx, &now_iso, now_nanos)?;
 
     tx.commit()
         .map_err(|e| format!("Failed to commit T3 Code DB transaction: {e}"))?;
@@ -833,6 +873,145 @@ fn merge_tracked_folders(existing_json: &str, extra_folders: &[ScratchDir]) -> S
     serde_json::to_string(&existing).unwrap_or_else(|_| "[]".to_string())
 }
 
+fn append_project_event(
+    tx: &rusqlite::Transaction,
+    project_id: &str,
+    event_type: &str,
+    payload: &Value,
+    occurred_at: &str,
+    now_nanos: u128,
+    seq_hint: usize,
+) -> Result<(), String> {
+    let next_version: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(stream_version), 0) + 1 FROM orchestration_events WHERE aggregate_kind = 'project' AND stream_id = ?1",
+            params![project_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    let event_id = format!("evt_{now_nanos:x}_{seq_hint}_{next_version}");
+    let command_id = format!("cmd_{now_nanos:x}_{seq_hint}_{next_version}");
+    let payload_json = payload.to_string();
+
+    tx.execute(
+        "INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version,
+            event_type, occurred_at, command_id, causation_event_id,
+            correlation_id, actor_kind, payload_json, metadata_json,
+            application_event_version
+        ) VALUES (
+            ?1, 'project', ?2, ?3,
+            ?4, ?5, ?6, NULL,
+            ?6, 'client', ?7, '{}',
+            1
+        )",
+        params![
+            event_id,
+            project_id,
+            next_version,
+            event_type,
+            occurred_at,
+            command_id,
+            payload_json
+        ],
+    )
+    .map_err(|e| format!("Failed to insert {event_type} event for '{project_id}': {e}"))?;
+    Ok(())
+}
+
+/// Ensures any prior projection_projects updates/soft-deletes (e.g. from v2.9.0) have matching
+/// orchestration_events so T3 Code's IndexedDB client cache advances past stale sequences.
+fn reconcile_missing_project_events(
+    tx: &rusqlite::Transaction,
+    now_iso: &str,
+    now_nanos: u128,
+) -> Result<(), String> {
+    let rows: Vec<(String, String, String, Option<String>, i64)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT project_id, title, tracked_folders_json, deleted_at, has_custom_title
+                 FROM projection_projects",
+            )
+            .map_err(|e| format!("Failed to query projection_projects for reconciliation: {e}"))?;
+        let collected: Vec<_> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2).unwrap_or_else(|_| "[]".to_string()),
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4).unwrap_or(0),
+                ))
+            })
+            .map_err(|e| format!("Failed to read projection_projects for reconciliation: {e}"))?
+            .flatten()
+            .collect();
+        collected
+    };
+
+    for (idx, (project_id, title, tracked_json, deleted_at, has_custom_title)) in
+        rows.into_iter().enumerate()
+    {
+        let latest_event: Option<(String, String)> = tx
+            .query_row(
+                "SELECT event_type, payload_json FROM orchestration_events
+                 WHERE aggregate_kind = 'project' AND stream_id = ?1
+                 ORDER BY stream_version DESC LIMIT 1",
+                params![project_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+
+        let Some((evt_type, evt_payload)) = latest_event else {
+            continue;
+        };
+
+        if let Some(del_at) = deleted_at {
+            if evt_type != "project.deleted" {
+                append_project_event(
+                    tx,
+                    &project_id,
+                    "project.deleted",
+                    &json!({ "projectId": project_id, "deletedAt": del_at }),
+                    now_iso,
+                    now_nanos,
+                    1000 + idx,
+                )?;
+            }
+            continue;
+        }
+
+        if has_custom_title == 0 && evt_type == "project.created" {
+            let evt_val: Value = serde_json::from_str(&evt_payload).unwrap_or(Value::Null);
+            let evt_title = evt_val.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let evt_tracked = evt_val
+                .get("trackedFolders")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let cur_tracked: Value =
+                serde_json::from_str(&tracked_json).unwrap_or_else(|_| json!([]));
+
+            if evt_title != title || evt_tracked != cur_tracked {
+                append_project_event(
+                    tx,
+                    &project_id,
+                    "project.meta-updated",
+                    &json!({
+                        "projectId": project_id,
+                        "title": title,
+                        "trackedFolders": cur_tracked,
+                        "updatedAt": now_iso,
+                    }),
+                    now_iso,
+                    now_nanos,
+                    2000 + idx,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn resolve_conversation_project_id(
     conversations_dir: &Path,
     conv_id: &str,
@@ -1202,6 +1381,23 @@ mod tests {
                 .collect()
         };
         assert_eq!(thread_projects, vec!["p_fleet".to_string(), "p_fleet".to_string()]);
+
+        let meta_events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM orchestration_events WHERE stream_id = 'p_fleet' AND event_type = 'project.meta-updated'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let del_events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM orchestration_events WHERE stream_id = 'p_ages' AND event_type = 'project.deleted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(meta_events, 1);
+        assert_eq!(del_events, 1);
 
         let _ = fs::remove_dir_all(&tmp);
     }
