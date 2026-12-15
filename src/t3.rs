@@ -195,7 +195,8 @@ pub fn import_all_to_t3_with_config(
     let ag_projects = ag_projects_dir
         .map(load_antigravity_projects)
         .unwrap_or_default();
-    let groups = build_project_groups(scratch_dirs, &ag_projects);
+    let active_ag_ids = collect_active_ag_project_ids(conversations_dir, &ag_projects);
+    let groups = build_project_groups(scratch_dirs, &ag_projects, scratch_dir, &active_ag_ids);
 
     let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let now_nanos = SystemTime::now()
@@ -677,7 +678,7 @@ struct ScratchDir {
 }
 
 struct AntigravityProject {
-    id: String,
+    ids: Vec<String>,
     name: String,
     slug: String,
     resource_keys: HashSet<String>,
@@ -770,19 +771,77 @@ fn load_antigravity_projects(ag_projects_dir: &Path) -> Vec<AntigravityProject> 
             }
         }
 
-        projects.push(AntigravityProject {
-            id: id.to_string(),
-            name: name.to_string(),
-            slug: slugify(name),
-            resource_keys,
-        });
+        if let Some(existing) = projects
+            .iter_mut()
+            .find(|p: &&mut AntigravityProject| p.name.eq_ignore_ascii_case(name))
+        {
+            if !existing.ids.iter().any(|x| x == id) {
+                existing.ids.push(id.to_string());
+            }
+            existing.resource_keys.extend(resource_keys);
+        } else {
+            projects.push(AntigravityProject {
+                ids: vec![id.to_string()],
+                name: name.to_string(),
+                slug: slugify(name),
+                resource_keys,
+            });
+        }
     }
     projects
+}
+
+fn collect_active_ag_project_ids(
+    conversations_dir: Option<&Path>,
+    ag_projects: &[AntigravityProject],
+) -> HashSet<String> {
+    let mut active = HashSet::new();
+    let Some(dir) = conversations_dir else {
+        return active;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return active;
+    };
+    let all_ids: Vec<&str> = ag_projects
+        .iter()
+        .flat_map(|p| p.ids.iter().map(String::as_str))
+        .collect();
+    if all_ids.is_empty() {
+        return active;
+    }
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("db") {
+            continue;
+        }
+        let Ok(conn) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+            continue;
+        };
+        let _ = conn.busy_timeout(Duration::from_millis(100));
+        let Ok(mut stmt) = conn.prepare("SELECT data FROM trajectory_metadata_blob LIMIT 1") else {
+            continue;
+        };
+        let Ok(blob) = stmt.query_row([], |row| row.get::<_, Vec<u8>>(0)) else {
+            continue;
+        };
+        for &id in &all_ids {
+            let mut needle = Vec::with_capacity(1 + id.len());
+            needle.push(0x24);
+            needle.extend_from_slice(id.as_bytes());
+            if blob.windows(needle.len()).any(|w| w == needle.as_slice()) {
+                active.insert(id.to_string());
+            }
+        }
+    }
+    active
 }
 
 fn build_project_groups(
     scratch_dirs: Vec<ScratchDir>,
     ag_projects: &[AntigravityProject],
+    scratch_dir: &Path,
+    active_ag_ids: &HashSet<String>,
 ) -> Vec<ProjectGroup> {
     let mut grouped_by_ag: HashMap<usize, Vec<(ScratchDir, bool)>> = HashMap::new();
     let mut standalone: Vec<ProjectGroup> = Vec::new();
@@ -798,14 +857,16 @@ fn build_project_groups(
             continue;
         }
 
-        // 2. Slug or `<slug>-*` prefix match (pick longest slug if multiple match)
+        // 2. Slug, `<slug>-*` prefix, or `*-<slug>` suffix match (e.g. `antigravity-sync` -> `Sync`)
         let dir_lower = dir.name.to_lowercase();
         let slug_match = ag_projects
             .iter()
             .enumerate()
             .filter(|(_, p)| {
                 !p.slug.is_empty()
-                    && (dir_lower == p.slug || dir_lower.starts_with(&format!("{}-", p.slug)))
+                    && (dir_lower == p.slug
+                        || dir_lower.starts_with(&format!("{}-", p.slug))
+                        || dir_lower.ends_with(&format!("-{}", p.slug)))
             })
             .max_by_key(|(_, p)| p.slug.len())
             .map(|(idx, _)| idx);
@@ -823,7 +884,9 @@ fn build_project_groups(
     }
 
     let mut groups = Vec::new();
+    let mut matched_ag_indices = HashSet::new();
     for (idx, mut dirs) in grouped_by_ag {
+        matched_ag_indices.insert(idx);
         // Put explicitly referenced resource folders first so they become primary workspace_root.
         dirs.sort_by(|a, b| {
             b.1.cmp(&a.1)
@@ -833,10 +896,54 @@ fn build_project_groups(
         groups.push(ProjectGroup {
             title: ag.name.clone(),
             from_antigravity: true,
-            ag_project_ids: vec![ag.id.clone()],
+            ag_project_ids: ag.ids.clone(),
             folders: dirs.into_iter().map(|(d, _)| d).collect(),
         });
     }
+
+    // 3. Also import Antigravity projects that have no `scratch/` folder (e.g. ML Leads, Tools, Plauncher, Skills, KLM)
+    //    as long as they have at least one active conversation (or a known config folder like `skills`).
+    let gemini_root = scratch_dir.parent().and_then(|p| p.parent());
+    let workspaces_root = scratch_dir
+        .parent()
+        .unwrap_or(scratch_dir)
+        .join("workspaces");
+
+    for (idx, ag) in ag_projects.iter().enumerate() {
+        if matched_ag_indices.contains(&idx) || ag.slug.is_empty() {
+            continue;
+        }
+        let has_convs = ag.ids.iter().any(|id| active_ag_ids.contains(id));
+        if !has_convs {
+            continue;
+        }
+
+        let target_dir = if ag.slug == "skills" {
+            gemini_root
+                .map(|g| g.join("config").join("skills"))
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| workspaces_root.join(&ag.slug))
+        } else {
+            workspaces_root.join(&ag.slug)
+        };
+        let _ = fs::create_dir_all(&target_dir);
+        let workspace_root = strip_extended_prefix(&target_dir.to_string_lossy()).replace('/', "\\");
+        let canon_key = fs::canonicalize(&target_dir)
+            .map(|p| normalize_path_key(&p.to_string_lossy()))
+            .unwrap_or_else(|_| normalize_path_key(&workspace_root));
+
+        groups.push(ProjectGroup {
+            title: ag.name.clone(),
+            from_antigravity: true,
+            ag_project_ids: ag.ids.clone(),
+            folders: vec![ScratchDir {
+                name: ag.name.clone(),
+                workspace_root,
+                canon_key,
+            }],
+        });
+    }
+
     groups.extend(standalone);
     groups.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
     groups
