@@ -17,6 +17,7 @@ export component CommandMenu inherits Rectangle {
     callback check-updates();
     callback auto-check-toggled();
     callback install-plugin();
+    callback import-t3();
 
     background: Palette.surface;
     border-color: Palette.border-strong;
@@ -60,6 +61,13 @@ export component CommandMenu inherits Rectangle {
             tone: root.plugin-installed ? "success" : "warning";
             enabled: !root.is-busy;
             clicked => { root.install-plugin(); }
+        }
+
+        CommandMenuAction {
+            label: "Import to T3 Code";
+            icon: "folder";
+            enabled: !root.is-busy;
+            clicked => { root.import-t3(); }
         }
     }
 }

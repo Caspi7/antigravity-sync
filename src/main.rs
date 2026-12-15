@@ -3,6 +3,7 @@
 mod merge;
 mod settings;
 mod sync;
+mod t3;
 mod updater;
 mod win32;
 
@@ -716,6 +717,37 @@ fn main() -> Result<(), slint::PlatformError> {
                             Err(err) => {
                                 ui.set_status_text(SharedString::from(&err));
                                 append_log(&ui, &format!("Plugin ERROR: {err}"));
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // Import Scratch Projects to T3 Code
+    {
+        let ui_w = ui.as_weak();
+        ui.on_import_t3_clicked(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                ui.set_is_busy(true);
+                ui.set_status_text(SharedString::from("Importing scratch projects to T3 Code..."));
+                append_log(&ui, "Importing scratch projects to T3 Code...");
+            }
+            let ui_done = ui_w.clone();
+            thread::spawn(move || {
+                let res = t3::import_scratch_projects_to_t3();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_done.upgrade() {
+                        ui.set_is_busy(false);
+                        match res {
+                            Ok(msg) => {
+                                ui.set_status_text(SharedString::from(&msg));
+                                append_log(&ui, &msg);
+                            }
+                            Err(err) => {
+                                ui.set_status_text(SharedString::from(&err));
+                                append_log(&ui, &format!("T3 Import ERROR: {err}"));
                             }
                         }
                     }

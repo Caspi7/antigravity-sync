@@ -100,6 +100,7 @@ export component MainWindow inherits Window {
     callback cancel-clicked();
     callback browse-clicked();
     callback install-plugin-clicked();
+    callback import-t3-clicked();
     callback cycle-theme();
     callback check-updates();
     callback install-update();
@@ -337,6 +338,10 @@ export component MainWindow inherits Window {
                         install-plugin => {
                             more-popup.close();
                             root.install-plugin-clicked();
+                        }
+                        import-t3 => {
+                            more-popup.close();
+                            root.import-t3-clicked();
                         }
                     }
                 }
