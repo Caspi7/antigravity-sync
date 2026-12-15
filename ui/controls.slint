@@ -22,11 +22,13 @@ export component Action inherits Rectangle {
         root.tone == "warning" ? Palette.warning :
         root.tone == "danger" ? Palette.danger :
         root.tone == "accent" ? Palette.accent :
+        root.tone == "imported" ? Palette.imported :
         root.tone == "teal" ? Palette.teal : Palette.fg;
     private property <color> tone-bg:
         root.tone == "success" ? Palette.success-bg :
         root.tone == "warning" ? Palette.warning-bg :
         root.tone == "danger" ? Palette.danger-bg :
+        root.tone == "imported" ? Palette.imported-bg :
         root.tone == "teal" ? Palette.teal-bg : Palette.surface-hover;
 
     height: root.tab ? 36px : 30px;

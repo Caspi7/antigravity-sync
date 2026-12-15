@@ -205,6 +205,21 @@ export component MainWindow inherits Window {
 
                     Action {
                         tab: true;
+                        tone: "imported";
+                        label: "T3 Sync";
+                        icon: "folder";
+                        enabled: !root.is-busy;
+                        hint: "Non-destructively import new scratch projects into T3 Code (skips existing projects)";
+                        clicked => {
+                            root.import-t3-clicked();
+                        }
+                        hovered(h) => {
+                            root.hover-hint = h;
+                        }
+                    }
+
+                    Action {
+                        tab: true;
                         tone: "accent";
                         label: "Launch";
                         icon: "play";

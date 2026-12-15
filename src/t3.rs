@@ -15,6 +15,7 @@ pub struct T3ImportSummary {
 
 /// Imports all project directories from `~/.gemini/antigravity/scratch`
 /// into T3 Code's `statev2.sqlite` (both `orchestration_events` and `projection_projects`).
+/// Strictly non-destructive and idempotent: never overwrites, modifies, or duplicates existing projects.
 pub fn import_scratch_projects_to_t3() -> Result<String, String> {
     let home = dirs::home_dir().ok_or_else(|| "Could not resolve user home directory.".to_string())?;
     let scratch_dir = home.join(".gemini").join("antigravity").join("scratch");
@@ -32,7 +33,7 @@ pub fn import_scratch_projects_to_t3() -> Result<String, String> {
 
     let summary = import_projects_from_dir(&scratch_dir, &db_path)?;
     Ok(format!(
-        "T3 Code: {} project(s) imported, {} already present. Reload/restart T3 Code if open.",
+        "T3 Sync: {} new project(s) imported, {} already in T3 Code. Reload/restart T3 Code if open.",
         summary.imported, summary.skipped
     ))
 }
@@ -50,41 +51,66 @@ pub fn auto_import_if_t3_installed() -> Option<String> {
 
     match import_projects_from_dir(&scratch_dir, &db_path) {
         Ok(summary) if summary.imported > 0 => Some(format!(
-            "T3 Code auto-import: {} new project(s) added ({} already present).",
+            "T3 Sync (auto): {} new project(s) imported ({} already present).",
             summary.imported, summary.skipped
         )),
         Ok(_) => None,
-        Err(err) => Some(format!("T3 Code auto-import warning: {err}")),
+        Err(err) => Some(format!("T3 Sync (auto) warning: {err}")),
     }
 }
 
 /// Core event-sourced importer: appends a `project.created` event to
-/// `orchestration_events` and upserts `projection_projects` in one transaction.
+/// `orchestration_events` and inserts into `projection_projects` in one transaction.
+/// Never modifies or deletes existing rows; skips any folder already present (case-insensitive,
+/// slash-normalized, canonicalized path comparison).
 pub fn import_projects_from_dir(scratch_dir: &Path, db_path: &Path) -> Result<T3ImportSummary, String> {
     let mut conn =
         Connection::open(db_path).map_err(|e| format!("Failed to open T3 Code DB: {e}"))?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| format!("Failed to set SQLite busy timeout: {e}"))?;
 
-    let mut existing = HashSet::new();
+    let mut existing_roots = HashSet::new();
+    let mut existing_ids = HashSet::new();
     {
         let mut stmt = conn
-            .prepare("SELECT workspace_root FROM projection_projects WHERE deleted_at IS NULL")
+            .prepare("SELECT project_id, workspace_root, deleted_at FROM projection_projects")
             .map_err(|e| format!("Failed to query projection_projects: {e}"))?;
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
             .map_err(|e| format!("Failed to read projection_projects: {e}"))?;
-        for r in rows {
-            if let Ok(root) = r {
-                existing.insert(normalize_path_key(&root));
+        for r in rows.flatten() {
+            let (project_id, root, deleted_at) = r;
+            existing_ids.insert(project_id);
+            if deleted_at.is_none() {
+                existing_roots.insert(normalize_path_key(&root));
+                if let Ok(canon) = fs::canonicalize(&root) {
+                    existing_roots.insert(normalize_path_key(&canon.to_string_lossy()));
+                }
             }
+        }
+    }
+    {
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT stream_id FROM orchestration_events WHERE aggregate_kind = 'project'")
+            .map_err(|e| format!("Failed to query orchestration_events: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("Failed to read orchestration_events: {e}"))?;
+        for r in rows.flatten() {
+            existing_ids.insert(r);
         }
     }
 
     let entries = fs::read_dir(scratch_dir)
         .map_err(|e| format!("Failed to read {}: {e}", scratch_dir.display()))?;
 
-    let mut dirs_to_check: Vec<(String, String)> = Vec::new();
+    let mut dirs_to_check: Vec<(String, String, String)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -96,15 +122,18 @@ pub fn import_projects_from_dir(scratch_dir: &Path, db_path: &Path) -> Result<T3
         if name.starts_with('.') {
             continue;
         }
-        let workspace_root = path.to_string_lossy().replace('/', "\\");
-        dirs_to_check.push((name.to_string(), workspace_root));
+        let workspace_root = strip_extended_prefix(&path.to_string_lossy()).replace('/', "\\");
+        let canon_key = fs::canonicalize(&path)
+            .map(|p| normalize_path_key(&p.to_string_lossy()))
+            .unwrap_or_else(|_| normalize_path_key(&workspace_root));
+        dirs_to_check.push((name.to_string(), workspace_root, canon_key));
     }
     dirs_to_check.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
 
     let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let now_ms = SystemTime::now()
+    let now_nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
 
     let tx = conn
@@ -114,16 +143,23 @@ pub fn import_projects_from_dir(scratch_dir: &Path, db_path: &Path) -> Result<T3
     let mut imported = 0usize;
     let mut skipped = 0usize;
 
-    for (idx, (name, workspace_root)) in dirs_to_check.into_iter().enumerate() {
-        let key = normalize_path_key(&workspace_root);
-        if existing.contains(&key) {
+    for (idx, (name, workspace_root, canon_key)) in dirs_to_check.into_iter().enumerate() {
+        let raw_key = normalize_path_key(&workspace_root);
+        if existing_roots.contains(&raw_key) || existing_roots.contains(&canon_key) {
             skipped += 1;
             continue;
         }
 
-        let project_id = format!("proj_{now_ms:x}_{idx}");
-        let event_id = format!("evt_{now_ms:x}_{idx}");
-        let command_id = format!("cmd_{now_ms:x}_{idx}");
+        let mut suffix = idx;
+        let project_id = loop {
+            let candidate = format!("proj_{now_nanos:x}_{suffix}");
+            if !existing_ids.contains(&candidate) {
+                break candidate;
+            }
+            suffix += 1;
+        };
+        let event_id = format!("evt_{now_nanos:x}_{suffix}");
+        let command_id = format!("cmd_{now_nanos:x}_{suffix}");
 
         let payload = json!({
             "projectId": project_id,
@@ -164,7 +200,9 @@ pub fn import_projects_from_dir(scratch_dir: &Path, db_path: &Path) -> Result<T3
         )
         .map_err(|e| format!("Failed to insert projection_projects for '{name}': {e}"))?;
 
-        existing.insert(key);
+        existing_ids.insert(project_id);
+        existing_roots.insert(raw_key);
+        existing_roots.insert(canon_key);
         imported += 1;
     }
 
@@ -174,8 +212,14 @@ pub fn import_projects_from_dir(scratch_dir: &Path, db_path: &Path) -> Result<T3
     Ok(T3ImportSummary { imported, skipped })
 }
 
+fn strip_extended_prefix(path: &str) -> &str {
+    path.strip_prefix(r"\\?\").unwrap_or(path)
+}
+
 fn normalize_path_key(path: &str) -> String {
-    path.trim_end_matches(['\\', '/'])
+    strip_extended_prefix(path)
+        .trim()
+        .trim_end_matches(['\\', '/'])
         .replace('/', "\\")
         .to_lowercase()
 }
@@ -228,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn imports_projects_event_sourced_and_idempotently() {
+    fn imports_projects_event_sourced_and_non_destructively_across_repeated_runs() {
         let tmp = std::env::temp_dir().join(format!(
             "ag_t3_test_{}",
             SystemTime::now()
@@ -237,16 +281,41 @@ mod tests {
                 .as_nanos()
         ));
         let scratch = tmp.join("scratch");
-        fs::create_dir_all(scratch.join("alpha-app")).unwrap();
-        fs::create_dir_all(scratch.join("beta-tool")).unwrap();
+        let alpha_dir = scratch.join("alpha-app");
+        let beta_dir = scratch.join("beta-tool");
+        fs::create_dir_all(&alpha_dir).unwrap();
+        fs::create_dir_all(&beta_dir).unwrap();
         fs::create_dir_all(scratch.join(".hidden")).unwrap();
         fs::write(scratch.join("readme.txt"), b"ignore").unwrap();
 
         let db_path = tmp.join("statev2.sqlite");
         create_test_t3_db(&db_path);
 
+        // Pre-populate alpha-app with a different slash style, trailing slash, and custom title
+        // to prove existing projects are recognized and never modified or duplicated.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let alpha_alt = format!("{}/", alpha_dir.to_string_lossy().replace('\\', "/"));
+            conn.execute(
+                "INSERT INTO projection_projects (
+                    project_id, title, workspace_root, scripts_json,
+                    created_at, updated_at, deleted_at,
+                    auto_pull, has_custom_title, tracked_folders_json
+                ) VALUES ('existing_1', 'My Custom Alpha', ?1, '[{\"id\":\"s1\"}]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL, 1, 1, '[]')",
+                params![alpha_alt],
+            )
+            .unwrap();
+        }
+
+        // First run: only beta-tool should be imported; alpha-app skipped
         let first = import_projects_from_dir(&scratch, &db_path).unwrap();
-        assert_eq!(first, T3ImportSummary { imported: 2, skipped: 0 });
+        assert_eq!(first, T3ImportSummary { imported: 1, skipped: 1 });
+
+        // Repeated runs: must remain 100% idempotent (0 imported, 2 skipped)
+        let second = import_projects_from_dir(&scratch, &db_path).unwrap();
+        let third = import_projects_from_dir(&scratch, &db_path).unwrap();
+        assert_eq!(second, T3ImportSummary { imported: 0, skipped: 2 });
+        assert_eq!(third, T3ImportSummary { imported: 0, skipped: 2 });
 
         let conn = Connection::open(&db_path).unwrap();
         let proj_count: i64 = conn
@@ -259,12 +328,16 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
+        let custom_title: String = conn
+            .query_row(
+                "SELECT title FROM projection_projects WHERE project_id = 'existing_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(proj_count, 2);
-        assert_eq!(evt_count, 2);
-
-        // Second run must be idempotent
-        let second = import_projects_from_dir(&scratch, &db_path).unwrap();
-        assert_eq!(second, T3ImportSummary { imported: 0, skipped: 2 });
+        assert_eq!(evt_count, 1);
+        assert_eq!(custom_title, "My Custom Alpha");
 
         let _ = fs::remove_dir_all(&tmp);
     }
