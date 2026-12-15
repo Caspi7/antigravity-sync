@@ -1,6 +1,6 @@
 [package]
 name = "antigravity-sync"
-version = "2.9.2"
+version = "2.9.3"
 edition = "2021"
 description = "Fluent Windows 11 desktop utility & launcher to sync Antigravity across machines"
 license-file = "LICENSE"

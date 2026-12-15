@@ -45,12 +45,16 @@ pub fn import_scratch_projects_to_t3() -> Result<String, String> {
         Some(&conversations_dir),
         &db_path,
     )?;
+    let ag_skills_dir = home.join(".gemini").join("config").join("skills");
+    let t3_skills_dir = home.join(".agents").join("skills");
+    let (skills_linked, _) = sync_antigravity_skills_to_t3(&ag_skills_dir, &t3_skills_dir);
     Ok(format!(
-        "T3 Sync: {} new project(s) ({} present), {} new chat(s) ({} present). Restart T3 Code if open.",
+        "T3 Sync: {} new project(s) ({} present), {} new chat(s) ({} present), {} skill(s) linked. Restart T3 Code if open.",
         summary.projects_imported,
         summary.projects_skipped,
         summary.threads_imported,
-        summary.threads_skipped
+        summary.threads_skipped,
+        skills_linked
     ))
 }
 
@@ -68,6 +72,9 @@ pub fn auto_import_if_t3_installed() -> Option<String> {
     let brain_dir = home.join(".gemini").join("antigravity").join("brain");
     let ag_projects_dir = home.join(".gemini").join("config").join("projects");
     let conversations_dir = home.join(".gemini").join("antigravity").join("conversations");
+    let ag_skills_dir = home.join(".gemini").join("config").join("skills");
+    let t3_skills_dir = home.join(".agents").join("skills");
+    let (skills_linked, _) = sync_antigravity_skills_to_t3(&ag_skills_dir, &t3_skills_dir);
     match import_all_to_t3_with_config(
         &scratch_dir,
         Some(&brain_dir),
@@ -75,9 +82,9 @@ pub fn auto_import_if_t3_installed() -> Option<String> {
         Some(&conversations_dir),
         &db_path,
     ) {
-        Ok(s) if s.projects_imported > 0 || s.threads_imported > 0 => Some(format!(
-            "T3 Sync (auto): {} new project(s), {} new chat(s) imported.",
-            s.projects_imported, s.threads_imported
+        Ok(s) if s.projects_imported > 0 || s.threads_imported > 0 || skills_linked > 0 => Some(format!(
+            "T3 Sync (auto): {} new project(s), {} new chat(s), {} skill(s) linked.",
+            s.projects_imported, s.threads_imported, skills_linked
         )),
         Ok(_) => None,
         Err(err) => Some(format!("T3 Sync (auto) warning: {err}")),
@@ -1508,4 +1515,117 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn links_antigravity_skills_non_destructively_to_agents_dir() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ag_t3_skills_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ag_skills = tmp.join("ag_skills");
+        let t3_skills = tmp.join("agents_skills");
+        fs::create_dir_all(ag_skills.join("my-skill")).unwrap();
+        fs::write(ag_skills.join("my-skill").join("SKILL.md"), "# My Skill").unwrap();
+        fs::create_dir_all(ag_skills.join("not-a-skill")).unwrap();
+
+        // Pre-existing user skill in ~/.agents/skills must not be overwritten
+        fs::create_dir_all(t3_skills.join("existing-skill")).unwrap();
+        fs::write(t3_skills.join("existing-skill").join("SKILL.md"), "# Custom").unwrap();
+
+        let (linked1, skipped1) = sync_antigravity_skills_to_t3(&ag_skills, &t3_skills);
+        assert_eq!(linked1, 1);
+        assert_eq!(skipped1, 0);
+        assert!(t3_skills.join("my-skill").join("SKILL.md").is_file());
+        assert!(!t3_skills.join("not-a-skill").exists());
+
+        // Second run must be idempotent
+        let (linked2, skipped2) = sync_antigravity_skills_to_t3(&ag_skills, &t3_skills);
+        assert_eq!(linked2, 0);
+        assert_eq!(skipped2, 1);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Non-destructively links Antigravity skill folders (containing `SKILL.md`) from
+/// `~/.gemini/config/skills` into `~/.agents/skills` using directory junctions (with
+/// recursive copy fallback) so T3 Code discovers them automatically.
+pub fn sync_antigravity_skills_to_t3(ag_skills_dir: &Path, t3_skills_dir: &Path) -> (usize, usize) {
+    if !ag_skills_dir.is_dir() {
+        return (0, 0);
+    }
+    if fs::create_dir_all(t3_skills_dir).is_err() {
+        return (0, 0);
+    }
+    let Ok(entries) = fs::read_dir(ag_skills_dir) else {
+        return (0, 0);
+    };
+
+    let mut linked = 0usize;
+    let mut skipped = 0usize;
+
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if !src.is_dir() || !src.join("SKILL.md").is_file() {
+            continue;
+        }
+        let Some(name) = src.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let dest = t3_skills_dir.join(name);
+        if dest.exists() || fs::symlink_metadata(&dest).is_ok() {
+            skipped += 1;
+            continue;
+        }
+        if create_dir_link_or_copy(&src, &dest) {
+            linked += 1;
+        }
+    }
+    (linked, skipped)
+}
+
+fn create_dir_link_or_copy(src: &Path, dest: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(dest)
+            .arg(src)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::symlink(src, dest).is_ok() {
+            return true;
+        }
+    }
+    copy_dir_recursive(src, dest).is_ok()
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let target = dest.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
